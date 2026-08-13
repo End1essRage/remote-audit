@@ -1,0 +1,141 @@
+services:
+
+  traefik:
+    image: traefik:v3.6
+    restart: unless-stopped
+    command:
+      - sh
+      - -c
+      - |
+        ip route add 100.64.0.0/10 dev tailscale0 || true
+        exec traefik \
+          --api.dashboard=true \
+          --api.insecure=true \
+          --providers.docker=true \
+          --providers.docker.exposedbydefault=false \
+          --entrypoints.web.address=0.0.0.0:80 \
+          --entrypoints.websecure.address=0.0.0.0:443 \
+          --log.level=DEBUG \
+          --accesslog=true
+    ports:
+      - "443:443"
+      - "80:80"
+    volumes:
+      # Discovery
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Конфигурационные файлы
+      - ./proxy/traefik:/etc/traefik
+    cap_add:
+      - NET_ADMIN
+    networks:
+      internal-network:
+    labels:
+      # Dashboard
+      - "traefik.enable=true"
+      - "traefik.http.routers.dashboard.rule=Host(`localhost`) && PathPrefix(`/traefik`)"
+      - "traefik.http.routers.dashboard.entrypoints=web" # websecure for https
+      - "traefik.http.routers.dashboard.service=api@internal"
+
+  swagger-ui:
+    image: swaggerapi/swagger-ui:v5.9.0
+    environment:
+      BASE_URL: /swagger
+      URLS_PRIMARY_NAME: "COORDINATOR"
+      URLS: >
+        [
+          { "url": "/nodes/swagger/coordinator/doc.json", "name": "COORDINATOR" }
+        ]
+    networks:
+      - internal-network
+    labels:
+      - "traefik.enable=true"
+
+      # router
+      - "traefik.http.routers.swagger.rule=(Host(`localhost`) || Host(`192.168.1.100`)) && PathPrefix(`/swagger`)"
+      - "traefik.http.routers.swagger.entrypoints=web"
+      - "traefik.http.routers.swagger.service=swagger"
+      - "traefik.http.routers.swagger.priority=10"
+
+      # service port
+      - "traefik.http.services.swagger.loadbalancer.server.port=8080"
+
+  coordinator:
+    build:
+      context: ./coordinator
+      dockerfile: Dockerfile
+    environment:
+      POSTGRES_DSN: postgres://mgs:mgs@postgres:5432/mgs?sslmode=disable
+      MIGRATE: true
+      AGENT_BINARY_NAME: agent
+      # хостнейм в docker-сети, чтобы агент на victim-host мог достучаться
+      # до callback-эндпоинта сервиса
+      CALLBACK_URL: http://coordinator:8081/callback
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal-network
+    labels:
+      - "traefik.enable=true"
+
+      - "traefik.http.routers.nodes.rule=(Host(`localhost`) || Host(`192.168.1.100`)) && PathPrefix(`/nodes`)"
+      - "traefik.http.routers.nodes.entrypoints=web"
+      - "traefik.http.routers.nodes.service=nodes"
+      - "traefik.http.routers.nodes.priority=10"
+      - "traefik.http.middlewares.nodes-strip.stripprefix.prefixes=/nodes"
+      - "traefik.http.routers.nodes.middlewares=nodes-strip"
+
+      - "traefik.http.services.nodes.loadbalancer.server.port=8080"
+
+      - "traefik.http.routers.agents.rule=(Host(`localhost`) || Host(`192.168.1.100`)) && PathPrefix(`/agents`)"
+      - "traefik.http.routers.agents.entrypoints=web"
+      - "traefik.http.routers.agents.service=agents"
+      - "traefik.http.routers.agents.priority=10"
+      - "traefik.http.middlewares.agents-strip.stripprefix.prefixes=/agents"
+      - "traefik.http.routers.agents.middlewares=agents-strip"
+
+      - "traefik.http.services.agents.loadbalancer.server.port=8081"
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: mgs
+      POSTGRES_PASSWORD: mgs
+      POSTGRES_DB: mgs
+    ports:
+      - "5432:5432"     # наружу — удобно для локальной отладки/миграций
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mgs"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    networks:
+      - internal-network
+
+  # симуляция целевого Linux-хоста — на неё mgs-service будет
+  # подключаться по SSH и разворачивать агента
+  victim-host:
+    build:
+      context: ./linux-machine
+      args:
+        ROOT_PASSWORD: password
+        DEPLOY_USER: deploy
+        DEPLOY_PASSWORD: password
+    pid: "host"
+    cap_add:
+      - AUDIT_CONTROL   # нужно auditd для установки правил
+      - AUDIT_WRITE     # нужно auditd для записи событий
+      - SYS_NICE        # нужно auditd для поднятия приоритета процесса
+    ports:
+      - "2222:22"       # для ручной проверки: ssh root@localhost -p 2222
+    networks:
+      - internal-network
+
+networks:
+  internal-network:
+    driver: bridge
+
+volumes:
+  pg-data:

@@ -1,0 +1,55 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      # - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: local
+    hooks:
+      - id: golangci-lint
+        name: golangci-lint (pre-commit)
+        entry: bash -c 'cd coordinator && golangci-lint run ./...'
+        language: system
+        pass_filenames: false
+
+  - repo: local
+    hooks:
+      - id: gofmt
+        name: gofmt
+        entry: gofmt -w
+        language: system
+        types: [go]
+
+      - id: goimports
+        name: goimports
+        entry: goimports -w
+        language: system
+        types: [go]
+
+      - id: swagger-sync
+        name: swagger generate & sync
+        entry: |
+          bash -c '
+          set -e
+
+          SERVICES="coordinator"
+
+          for service in $SERVICES; do
+            if [ -f "$service/cmd/main.go" ]; then
+              echo "🔧 Generating swagger for $service"
+
+              swag init \
+                -g main.go \
+                -d $service/cmd,$service/internal/interfaces/http \
+                -o $service/cmd/docs \
+                --outputTypes json,go
+
+              mkdir -p docs
+              cp $service/cmd/docs/swagger.json docs/$service-swagger.json
+              echo "📄 docs/$service-swagger.json updated"
+            fi
+          done
+          '
+        language: system
+        pass_filenames: false

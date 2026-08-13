@@ -1,0 +1,64 @@
+version: "3"
+
+vars:
+  GOIMPORTS_VERSION: latest
+  GOLANGCI_LINT_VERSION: v2.8.0
+  SWAG_VERSION: latest
+  BUF_VERSION: latest
+
+tasks:
+  default:
+    cmds:
+      - task --list-all | grep ":default"
+
+  up:
+    cmds:
+      - task sync:agent:binary
+      - cd coordinator && go mod vendor
+      - docker compose up -d --build
+
+  sync:agent:binary:
+    cmds:
+      - cd agent && rm ./agent
+      - cd agent-binary && rm ./agent
+      - cd agent && OOS=linux GOARCH=amd64 go build -o agent ./cmd && cp agent ../agent-binary/
+
+  # --------------------
+  # SETUP
+  # --------------------
+  setup:
+    desc: "Bootstrap проекта: зависимости, линтеры, хуки"
+    cmds:
+      - task check-go
+      - task install-tools
+      - task setup-precommit
+    silent: false
+
+  check-go:
+    desc: "Проверка Go"
+    cmds:
+      - go version
+
+  install-tools:
+    desc: "Установка dev-инструментов"
+    cmds:
+      - echo "🔧 Installing goimports"
+      - go install golang.org/x/tools/cmd/goimports@{{.GOIMPORTS_VERSION}}
+
+      - echo "🔧 Installing golangci-lint"
+      - go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{.GOLANGCI_LINT_VERSION}}
+
+      - echo "🔧 Installing swag"
+      - go install github.com/swaggo/swag/cmd/swag@{{.SWAG_VERSION}}
+
+  setup-precommit:
+    desc: "Установка pre-commit и git hooks"
+    cmds:
+      - |
+        if ! command -v pre-commit >/dev/null 2>&1; then
+          echo "❌ pre-commit not found"
+          echo "👉 Install it:"
+          echo "   pip install pre-commit"
+          exit 1
+        fi
+      - pre-commit install
